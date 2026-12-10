@@ -306,3 +306,34 @@ test('sites can serve a disk folder read-only under their own path', async () =>
   assert.ok(caddy.includes('handle_path /filme/* {\n    root * "' + real + '"'));
   assert.ok(caddy.includes('file_server {\n      hide .*\n      browse\n    }'));
 });
+
+test('file manager moves several items without overwriting and deletes a selection', async () => {
+  await request('/api/sites', { method: 'POST', body: { name: 'Mover', slug: 'mover' } });
+  const pub = path.join(dataDir, 'sites', 'mover', 'public');
+  fs.mkdirSync(path.join(pub, 'box', 'inner'), { recursive: true });
+  fs.writeFileSync(path.join(pub, 'box', 'a.txt'), 'a');
+  fs.writeFileSync(path.join(pub, 'box', 'index.html'), 'new');
+  fs.writeFileSync(path.join(pub, 'index.html'), 'old');
+  const op = body => request('/api/sites/mover/fileop', { method: 'POST', body });
+  let r = await op({ op: 'move', paths: ['box/a.txt', 'box/inner', 'box/index.html'], to: '' });
+  assert.equal(r.response.status, 200);
+  assert.deepEqual(r.data.moved.sort(), ['a.txt', 'inner']);
+  assert.deepEqual(r.data.skipped.map(x => x.name), ['index.html']);
+  assert.equal(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), 'old');
+  assert.equal(fs.existsSync(path.join(pub, 'inner')), true);
+  fs.mkdirSync(path.join(pub, 'inner', 'deeper'));
+  r = await op({ op: 'move', paths: ['inner'], to: 'inner/deeper' });
+  assert.equal(r.data.moved.length, 0);
+  r = await op({ op: 'move', paths: ['a.txt'], to: 'missing' });
+  assert.equal(r.response.status, 400);
+  r = await op({ op: 'move', paths: ['../../sites.json'], to: '' });
+  assert.equal(r.response.status, 400);
+  r = await op({ op: 'deleteMany', paths: [''] });
+  assert.equal(r.response.status, 400);
+  assert.equal(fs.existsSync(pub), true);
+  r = await op({ op: 'deleteMany', paths: ['a.txt', 'box'] });
+  assert.equal(r.response.status, 200);
+  assert.equal(fs.existsSync(path.join(pub, 'a.txt')), false);
+  assert.equal(fs.existsSync(path.join(pub, 'box')), false);
+  assert.equal(fs.existsSync(path.join(pub, 'index.html')), true);
+});

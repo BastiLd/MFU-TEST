@@ -249,3 +249,23 @@ body:has(.ts-fab) #toasts{bottom:80px}
 .disk-dir{display:block;padding:8px 12px;border-radius:10px;border:1px solid var(--line);color:var(--txt);text-decoration:none}
 .disk-dir:hover{border-color:var(--a2)}
 .crumbs a{color:var(--a1)}
+
+/* Dateimanager: Mehrfachauswahl */
+.selbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;margin-bottom:12px;
+  border:1px solid var(--a2);border-radius:12px;background:rgba(129,140,248,.08)}
+.selbar b{margin-right:6px;font-size:.88rem}
+.ftable input[type=checkbox]{width:16px;height:16px;accent-color:var(--a2);cursor:pointer}
+
+/* Rechtsklick-Menü */
+.ctx{position:fixed;z-index:120;min-width:230px;padding:6px;border-radius:14px;border:1px solid var(--line2);
+  background:rgba(14,18,32,.97);backdrop-filter:blur(14px);box-shadow:0 18px 48px rgba(0,0,0,.55);display:grid}
+.ctx button{display:flex;align-items:center;gap:10px;padding:8px 12px;border:0;border-radius:9px;background:none;
+  color:var(--txt);font:inherit;font-size:.88rem;text-align:left;cursor:pointer}
+.ctx button:hover,.ctx button:focus{background:rgba(129,140,248,.16);outline:none}
+.ctx button.danger{color:var(--err)}
+.ctx button.danger:hover,.ctx button.danger:focus{background:rgba(248,113,113,.14)}
+.ctx .ic{width:20px;text-align:center}
+.ctx-sep{height:1px;margin:5px 6px;background:var(--line)}
+.ctx-head{padding:6px 12px 4px;font-size:.74rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:300px}
+.selbar[hidden]{display:none}
