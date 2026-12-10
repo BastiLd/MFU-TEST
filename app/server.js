@@ -856,6 +856,35 @@ async function handleAPI(req, res, url) {
       if (b.op === 'mkdir') fs.mkdirSync(safePath(site.slug, b.path), { recursive: true });
       else if (b.op === 'delete') fs.rmSync(safePath(site.slug, b.path), { recursive: true, force: true });
       else if (b.op === 'rename') fs.renameSync(safePath(site.slug, b.path), safePath(site.slug, b.to));
+      else if (b.op === 'deleteMany') {
+        const list = Array.isArray(b.paths) ? b.paths.slice(0, 2000) : [];
+        if (!list.length) throw new Error('Nichts ausgewählt.');
+        const targets = list.map(x => safePath(site.slug, x));
+        if (targets.some(t => t === sitePublic(site.slug))) throw new Error('Der Hauptordner kann nicht gelöscht werden.');
+        for (const t of targets) fs.rmSync(t, { recursive: true, force: true });
+        sh('chown', ['-R', 'www-data:www-data', sitePublic(site.slug)], {}, () => {});
+        return sendJSON(res, 200, { ok: true, deleted: targets.length });
+      } else if (b.op === 'move') {
+        /* Mehrere Dateien/Ordner in einen Zielordner verschieben. Vorhandenes
+           wird nie überschrieben, sondern übersprungen und gemeldet. */
+        const list = Array.isArray(b.paths) ? b.paths.slice(0, 2000) : [];
+        if (!list.length) throw new Error('Nichts ausgewählt.');
+        const destDir = safePath(site.slug, b.to || '');
+        if (!fs.existsSync(destDir) || !fs.statSync(destDir).isDirectory()) throw new Error('Der Zielordner existiert nicht.');
+        const moved = [], skipped = [];
+        for (const rel of list) {
+          const src = safePath(site.slug, rel);
+          const name = path.basename(src);
+          if (src === sitePublic(site.slug) || !fs.existsSync(src)) { skipped.push({ name, reason: 'nicht gefunden' }); continue; }
+          const dest = path.join(destDir, name);
+          if (dest === src) { skipped.push({ name, reason: 'liegt schon dort' }); continue; }
+          if (destDir === src || destDir.startsWith(src + path.sep)) { skipped.push({ name, reason: 'kann nicht in sich selbst verschoben werden' }); continue; }
+          if (fs.existsSync(dest)) { skipped.push({ name, reason: 'existiert im Ziel schon' }); continue; }
+          fs.renameSync(src, dest); moved.push(name);
+        }
+        sh('chown', ['-R', 'www-data:www-data', sitePublic(site.slug)], {}, () => {});
+        return sendJSON(res, 200, { ok: true, moved, skipped });
+      }
       else if (b.op === 'newfile') {
         const fp = safePath(site.slug, b.path);
         if (fs.existsSync(fp)) throw new Error('Datei existiert schon.');

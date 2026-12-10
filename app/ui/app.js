@@ -726,6 +726,7 @@ async function renderSiteFiles(site, dir) {
   const rows = data.entries.map(e => {
     const p = (dir ? dir + '/' : '') + e.name;
     return '<tr>' +
+      '<td style="width:34px"><input type="checkbox" class="fsel" data-path="' + esc(p) + '" aria-label="' + esc(e.name) + ' auswählen"></td>' +
       '<td><span class="fname" data-open="' + esc(p) + '" data-dir-flag="' + (e.dir ? 1 : 0) + '">' +
       (e.dir ? '📁' : fileIcon(e.name)) + ' ' + esc(e.name) + '</span></td>' +
       '<td class="muted">' + (e.dir ? '–' : fmtBytes(e.size)) + '</td>' +
@@ -748,15 +749,156 @@ async function renderSiteFiles(site, dir) {
     '<button class="btn ghost sm" id="newFileBtn">＋ Datei</button>' +
     '<button class="btn ghost sm" id="newDirBtn">＋ Ordner</button>' +
     '<a class="btn ghost sm" href="/api/sites/' + site.slug + '/export">💾 Als ZIP sichern</a>' +
+    (dir ? '<button class="btn ghost sm" id="unpackBtn" title="Alles aus diesem Ordner eine Ebene nach oben holen">📤 Alles herausnehmen</button>' : '') +
     '</div></div>' +
-    '<table class="ftable"><thead><tr><th>Name</th><th>Größe</th><th>Geändert</th><th style="text-align:right">Aktionen</th></tr></thead>' +
-    '<tbody>' + (rows || '<tr><td colspan="4" class="muted" style="padding:22px">Leerer Ordner</td></tr>') + '</tbody></table>' +
+    '<div class="selbar" id="selBar" hidden><b id="selCount">0 ausgewählt</b>' +
+    '<button class="btn ghost sm" id="selMove">📂 Verschieben nach …</button>' +
+    (dir ? '<button class="btn ghost sm" id="selUp">⬆️ Eine Ebene nach oben</button>' : '') +
+    '<button class="btn danger sm" id="selDel">🗑 Ausgewählte löschen</button>' +
+    '<button class="btn ghost sm" id="selNone">Auswahl aufheben</button></div>' +
+    '<table class="ftable"><thead><tr><th style="width:34px"><input type="checkbox" id="selAll" aria-label="Alle auswählen"></th><th>Name</th><th>Größe</th><th>Geändert</th><th style="text-align:right">Aktionen</th></tr></thead>' +
+    '<tbody>' + (rows || '<tr><td colspan="5" class="muted" style="padding:22px">Leerer Ordner</td></tr>') + '</tbody></table>' +
     '<div class="dropzone" id="drop">📥 Dateien einfach hierher ziehen — ZIPs werden auf Wunsch automatisch entpackt</div>' +
     '<input type="file" id="fileInput" multiple hidden><input type="file" id="zipInput" accept=".zip" hidden>' +
     '</div>');
   bindShell(); bindSiteTabs(site);
 
   const reload = () => renderSiteFiles(site, dir);
+  const parentDir = dir.split('/').slice(0, -1).join('/');
+  const fileop = json => api('/api/sites/' + site.slug + '/fileop', { method: 'POST', json });
+  const selected = () => [...document.querySelectorAll('.fsel:checked')].map(c => c.dataset.path);
+  const updateSel = () => {
+    const n = selected().length, all = document.querySelectorAll('.fsel').length;
+    $('#selBar').hidden = !n; $('#selCount').textContent = n + ' ausgewählt';
+    $('#selAll').checked = !!all && n === all; $('#selAll').indeterminate = n > 0 && n < all;
+  };
+  document.querySelectorAll('.fsel').forEach(c => c.addEventListener('change', updateSel));
+  $('#selAll').addEventListener('change', e => { document.querySelectorAll('.fsel').forEach(c => { c.checked = e.target.checked; }); updateSel(); });
+  $('#selNone').addEventListener('click', () => { document.querySelectorAll('.fsel').forEach(c => { c.checked = false; }); updateSel(); });
+  const moveReport = (d, where) => {
+    if (d.moved.length) toast(d.moved.length + ' Element(e) nach ' + where + ' verschoben ✓', 'ok');
+    if (d.skipped.length) toast('Nicht verschoben: ' + d.skipped.map(x => x.name + ' (' + x.reason + ')').join(', '), 'err');
+  };
+  const moveTo = async (paths, to) => {
+    const d = await fileop({ op: 'move', paths, to });
+    moveReport(d, to ? '„' + to + '“' : 'den Hauptordner');
+    return d;
+  };
+  $('#selDel').addEventListener('click', async () => {
+    const paths = selected();
+    if (!confirm(paths.length + ' Element(e) endgültig löschen?\n\n' + paths.slice(0, 15).join('\n') + (paths.length > 15 ? '\n…' : ''))) return;
+    try { await fileop({ op: 'deleteMany', paths }); toast('Gelöscht ✓', 'ok'); reload(); } catch (e) { toast(e.message, 'err'); }
+  });
+  if ($('#selUp')) $('#selUp').addEventListener('click', async () => {
+    try { await moveTo(selected(), parentDir); reload(); } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#selMove').addEventListener('click', () => {
+    const paths = selected();
+    openSiteFolderPicker(site, dir, async to => {
+      try { await moveTo(paths, to); reload(); } catch (e) { toast(e.message, 'err'); }
+    });
+  });
+  /* Alles aus einem Ordner eine Ebene nach oben holen, danach optional den
+     (dann leeren) Ordner löschen. Wird vom Knopf und vom Rechtsklick benutzt. */
+  const unpackFolder = async (folderPath, deleteAfter) => {
+    const folder = folderPath.split('/').pop();
+    const target = folderPath.split('/').slice(0, -1).join('/');
+    let entries;
+    try { entries = (await api('/api/sites/' + site.slug + '/files?dir=' + encodeURIComponent(folderPath))).entries; }
+    catch (e) { return toast(e.message, 'err'); }
+    const paths = entries.map(e => folderPath + '/' + e.name);
+    const where = target ? '„' + target + '“' : 'den Hauptordner';
+    if (!paths.length) {
+      if (confirm('Der Ordner „' + folder + '“ ist leer. Jetzt löschen?')) {
+        try { await fileop({ op: 'delete', path: folderPath }); toast('Ordner gelöscht ✓', 'ok'); } catch (e) { toast(e.message, 'err'); }
+      }
+      return true;
+    }
+    if (!confirm('Alle ' + paths.length + ' Element(e) aus „' + folder + '“ nach ' + where + ' holen' +
+      (deleteAfter ? ' und den Ordner danach löschen' : '') + '?')) return false;
+    try {
+      const d = await moveTo(paths, target);
+      if (d.skipped.length) {
+        alert('Diese Elemente gibt es in ' + where + ' schon, sie wurden NICHT verschoben:\n\n' +
+          d.skipped.map(x => x.name).join('\n') + '\n\nDer Ordner „' + folder + '“ bleibt deshalb bestehen.');
+      } else if (deleteAfter || confirm('Fertig. Der Ordner „' + folder + '“ ist jetzt leer. Soll er gelöscht werden?')) {
+        await fileop({ op: 'delete', path: folderPath }); toast('Ordner „' + folder + '“ gelöscht ✓', 'ok');
+      }
+    } catch (e) { toast(e.message, 'err'); }
+    return true;
+  };
+  if ($('#unpackBtn')) $('#unpackBtn').addEventListener('click', async () => {
+    if (await unpackFolder(dir, false)) renderSiteFiles(site, parentDir);
+  });
+
+  /* ---- Eigenes Rechtsklick-Menü ---- */
+  const del = async paths => {
+    if (!confirm(paths.length === 1 ? '„' + paths[0].split('/').pop() + '“ wirklich löschen?' :
+      paths.length + ' Element(e) endgültig löschen?\n\n' + paths.slice(0, 15).join('\n') + (paths.length > 15 ? '\n…' : ''))) return;
+    try { await fileop({ op: 'deleteMany', paths }); toast('Gelöscht ✓', 'ok'); reload(); } catch (e) { toast(e.message, 'err'); }
+  };
+  const rename = async p => {
+    const nn = prompt('Neuer Name:', p.split('/').pop());
+    if (!nn || nn === p.split('/').pop()) return;
+    try { await fileop({ op: 'rename', path: p, to: (dir ? dir + '/' : '') + nn }); reload(); } catch (e) { toast(e.message, 'err'); }
+  };
+  const moveDialog = paths => openSiteFolderPicker(site, dir, async to => {
+    try { await moveTo(paths, to); reload(); } catch (e) { toast(e.message, 'err'); }
+  });
+  const panelEl = $('#drop').parentElement;
+  panelEl.addEventListener('contextmenu', ev => {
+    if (ev.target.closest('input,textarea')) return;
+    ev.preventDefault();
+    const row = ev.target.closest('tr');
+    const box = row && row.querySelector('.fsel');
+    let items;
+    if (box) {
+      const p = box.dataset.path, isDir = row.querySelector('[data-dir-flag]').dataset.dirFlag === '1';
+      const sel = selected();
+      if (sel.length > 1 && sel.includes(p)) {
+        items = [
+          { label: sel.length + ' ausgewählt', head: true },
+          { icon: '📂', label: 'Verschieben nach …', run: () => moveDialog(sel) },
+          ...(dir ? [{ icon: '⬆️', label: 'Eine Ebene nach oben', run: async () => { try { await moveTo(sel, parentDir); reload(); } catch (e) { toast(e.message, 'err'); } } }] : []),
+          { sep: true },
+          { icon: '🗑', label: 'Ausgewählte löschen', danger: true, run: () => del(sel) },
+        ];
+      } else {
+        const name = p.split('/').pop();
+        items = [{ label: name, head: true }].concat(isDir ? [
+          { icon: '📁', label: 'Öffnen', run: () => renderSiteFiles(site, p) },
+          { icon: '📤', label: 'Alles herausholen', run: async () => { await unpackFolder(p, false); reload(); } },
+          { icon: '🧹', label: 'Alles herausholen & Ordner löschen', run: async () => { await unpackFolder(p, true); reload(); } },
+        ] : [
+          { icon: '✏️', label: 'Öffnen / Bearbeiten', run: () => openEditor(site, p, reload) },
+          { icon: '⬇️', label: 'Herunterladen', run: () => { location.href = '/api/sites/' + site.slug + '/file?path=' + encodeURIComponent(p) + '&download=1'; } },
+          { icon: '↗', label: 'Auf der Website öffnen', run: () => window.open(siteURL(site) + '/' + p.split('/').map(encodeURIComponent).join('/'), '_blank', 'noopener') },
+        ]).concat([
+          { sep: true },
+          { icon: '🔤', label: 'Umbenennen', run: () => rename(p) },
+          { icon: '📂', label: 'Verschieben nach …', run: () => moveDialog([p]) },
+          ...(dir ? [{ icon: '⬆️', label: 'Eine Ebene nach oben', run: async () => { try { await moveTo([p], parentDir); reload(); } catch (e) { toast(e.message, 'err'); } } }] : []),
+          { icon: '☑️', label: box.checked ? 'Auswahl aufheben' : 'Auswählen', run: () => { box.checked = !box.checked; updateSel(); } },
+          { sep: true },
+          { icon: '🗑', label: isDir ? 'Ordner mit Inhalt löschen' : 'Löschen', danger: true, run: () => del([p]) },
+        ]);
+      }
+    } else {
+      items = [
+        { icon: '⬆️', label: 'Dateien hochladen', run: () => $('#fileInput').click() },
+        { icon: '＋', label: 'Neuer Ordner', run: () => $('#newDirBtn').click() },
+        { icon: '＋', label: 'Neue Datei', run: () => $('#newFileBtn').click() },
+        { sep: true },
+        { icon: '☑️', label: 'Alle auswählen', run: () => { document.querySelectorAll('.fsel').forEach(c => { c.checked = true; }); updateSel(); } },
+        ...(dir ? [
+          { icon: '📤', label: 'Alles aus diesem Ordner herausholen', run: async () => { if (await unpackFolder(dir, false)) renderSiteFiles(site, parentDir); } },
+          { icon: '⤴', label: 'Zum übergeordneten Ordner', run: () => renderSiteFiles(site, parentDir) },
+        ] : []),
+        { icon: '🔄', label: 'Neu laden', run: reload },
+      ];
+    }
+    openContextMenu(ev.clientX, ev.clientY, items);
+  });
   $('#crumbs').querySelectorAll('[data-dir]').forEach(a =>
     a.addEventListener('click', () => renderSiteFiles(site, a.dataset.dir)));
 
@@ -822,6 +964,55 @@ async function renderSiteFiles(site, dir) {
   ['dragover', 'dragenter'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('hot'); }));
   ['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('hot'); }));
   dz.addEventListener('drop', e => uploadFiles([...e.dataTransfer.files]));
+}
+/* Kleines eigenes Kontextmenü (Rechtsklick). */
+function closeContextMenu() { const m = $('#ctxMenu'); if (m) m.remove(); }
+function openContextMenu(x, y, items) {
+  closeContextMenu();
+  const el = document.createElement('div');
+  el.id = 'ctxMenu'; el.className = 'ctx'; el.setAttribute('role', 'menu');
+  el.innerHTML = items.map((it, i) => it.sep ? '<div class="ctx-sep"></div>'
+    : it.head ? '<div class="ctx-head">' + esc(it.label) + '</div>'
+    : '<button role="menuitem" data-i="' + i + '" class="' + (it.danger ? 'danger' : '') + '"><span class="ic">' + esc(it.icon || '') + '</span>' + esc(it.label) + '</button>').join('');
+  document.body.appendChild(el);
+  const r = el.getBoundingClientRect();
+  el.style.left = Math.max(6, Math.min(x, innerWidth - r.width - 6)) + 'px';
+  el.style.top = Math.max(6, Math.min(y, innerHeight - r.height - 6)) + 'px';
+  el.querySelectorAll('button[data-i]').forEach(b => b.addEventListener('click', () => { closeContextMenu(); items[+b.dataset.i].run(); }));
+  const first = el.querySelector('button'); if (first) first.focus();
+}
+document.addEventListener('click', e => { if (!e.target.closest('#ctxMenu')) closeContextMenu(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeContextMenu(); });
+addEventListener('scroll', closeContextMenu, true);
+addEventListener('hashchange', closeContextMenu);
+
+/* Zielordner innerhalb einer Website wählen (für „Verschieben nach …“). */
+function openSiteFolderPicker(site, startDir, onPick) {
+  const load = async dir => {
+    let d;
+    try { d = await api('/api/sites/' + site.slug + '/files?dir=' + encodeURIComponent(dir)); }
+    catch (e) { return toast(e.message, 'err'); }
+    const parts = dir ? dir.split('/') : [];
+    const crumbs = ['<a href="#" data-pdir="">🏠 ' + esc(site.slug) + '</a>'].concat(parts.map((p, i) =>
+      '<a href="#" data-pdir="' + esc(parts.slice(0, i + 1).join('/')) + '">' + esc(p) + '</a>')).join(' / ');
+    const dirs = d.entries.filter(e => e.dir);
+    modal('<h3>📂 Verschieben nach …</h3>',
+      '<div style="display:grid;gap:12px"><div class="crumbs" style="font-size:.88rem">' + crumbs + '</div>' +
+      '<div class="disk-list">' + (dirs.length ? dirs.map(e =>
+        '<a href="#" class="disk-dir" data-pdir="' + esc((dir ? dir + '/' : '') + e.name) + '">📁 ' + esc(e.name) + '</a>').join('')
+        : '<p class="muted" style="font-size:.86rem">Keine Unterordner.</p>') + '</div></div>',
+      '<button class="btn ghost" id="pNewDir">＋ Neuer Ordner hier</button><button class="btn ghost" data-close>Abbrechen</button>' +
+      '<button class="btn" id="pPick">Hierher verschieben</button>', true);
+    $('#modal').querySelectorAll('[data-pdir]').forEach(a => a.addEventListener('click', ev => { ev.preventDefault(); load(a.dataset.pdir); }));
+    $('#pPick').addEventListener('click', () => { closeModal(); onPick(dir); });
+    $('#pNewDir').addEventListener('click', async () => {
+      const n = prompt('Name des neuen Ordners:'); if (!n) return;
+      const p = (dir ? dir + '/' : '') + n;
+      try { await api('/api/sites/' + site.slug + '/fileop', { method: 'POST', json: { op: 'mkdir', path: p } }); load(p); }
+      catch (e) { toast(e.message, 'err'); }
+    });
+  };
+  load(startDir || '');
 }
 function fileIcon(name) {
   const ext = name.split('.').pop().toLowerCase();
