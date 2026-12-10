@@ -230,3 +230,22 @@ pre.cfg{background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:14
   .page-head{flex-direction:column;align-items:flex-start}
   .kpi .n{font-size:1.5rem}
 }
+
+/* WebHafen über Tailscale: Knopf rechts unten in der Übersicht */
+.ts-fab{position:fixed;right:22px;bottom:22px;z-index:60;display:inline-flex;align-items:center;gap:8px;
+  padding:11px 18px;border-radius:99px;border:1px solid var(--line2);cursor:pointer;font:inherit;font-weight:700;font-size:.88rem;
+  color:var(--txt);background:rgba(14,18,32,.92);backdrop-filter:blur(12px);
+  box-shadow:0 12px 34px rgba(0,0,0,.45);transition:transform .2s,border-color .2s}
+.ts-fab:hover{transform:translateY(-2px);border-color:var(--a2)}
+.ts-fab.ok{border-color:rgba(52,211,153,.55)}
+.ts-fab.busy{border-color:rgba(251,191,36,.55)}
+.ts-fab.err{border-color:rgba(248,113,113,.6)}
+body:has(.ts-fab) #toasts{bottom:80px}
+.ts-url{padding:12px 14px;border-radius:12px;border:1px solid var(--line2);background:var(--panel2);font-weight:700;overflow-wrap:anywhere}
+
+/* Server-Festplatten */
+.mount-row{display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--panel2)}
+.disk-list{display:grid;gap:4px;max-height:50vh;overflow:auto}
+.disk-dir{display:block;padding:8px 12px;border-radius:10px;border:1px solid var(--line);color:var(--txt);text-decoration:none}
+.disk-dir:hover{border-color:var(--a2)}
+.crumbs a{color:var(--a1)}

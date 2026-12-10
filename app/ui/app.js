@@ -57,6 +57,7 @@ function siteURL(site) {
 }
 function stopTimers() {
   if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+  stopPanelTsTimer();
   if (window.WebHafenGitHub) window.WebHafenGitHub.stop();
 }
 
@@ -161,6 +162,142 @@ function watchTailscaleSite(slug) {
     } catch (e) { stopTimers(); toast(e.message, 'err'); }
     finally { busy = false; }
   }, 2500);
+}
+
+/* ------------------- WebHafen selbst über Tailscale ------------------- */
+function panelTsLabel(panel) {
+  const ts = panel && panel.tailscale;
+  if (!ts) return '🔗 Über Tailscale erreichbar machen';
+  if (ts.status === 'ready') return '🔗 Tailscale-Adresse';
+  if (ts.status === 'starting') return '⏳ Tailscale wird eingerichtet …';
+  return '⚠️ Tailscale-Adresse prüfen';
+}
+function panelTsFab(panel) {
+  const ts = panel && panel.tailscale;
+  const cls = !ts ? '' : ts.status === 'ready' ? ' ok' : ts.status === 'starting' ? ' busy' : ' err';
+  return '<button class="ts-fab' + cls + '" id="panelTsBtn" title="WebHafen von unterwegs über Tailscale öffnen">' + esc(panelTsLabel(panel)) + '</button>';
+}
+let panelTsTimer = null;
+function stopPanelTsTimer() { if (panelTsTimer) { clearInterval(panelTsTimer); panelTsTimer = null; } }
+function updatePanelFab(panel) {
+  const b = $('#panelTsBtn'); if (!b) return;
+  b.outerHTML = panelTsFab(panel);
+  $('#panelTsBtn').addEventListener('click', openPanelTsModal);
+}
+async function openPanelTsModal() {
+  stopPanelTsTimer();
+  let d;
+  try { d = await api('/api/panel/tailscale'); } catch (e) { return toast(e.message, 'err'); }
+  const panel = d.panel, ts = panel.tailscale;
+  updatePanelFab(panel);
+  let body, foot = '<button class="btn ghost" data-close>Schließen</button>';
+  const help = '<p class="muted" style="font-size:.82rem;line-height:1.6">Die Adresse funktioniert auf allen Geräten, auf denen Tailscale mit deinem Konto läuft — auch unterwegs. ' +
+    'Sie ist <b>privat</b> (nicht öffentlich im Internet). Angemeldet wird wie gewohnt mit dem WebHafen-Passwort.</p>';
+  if (ts && ts.status === 'ready') {
+    body = '<div style="display:grid;gap:14px">' +
+      '<p style="font-size:.9rem">WebHafen ist über Tailscale erreichbar unter:</p>' +
+      '<div class="ts-url"><a href="' + esc(ts.url) + '" target="_blank" rel="noopener noreferrer">' + esc(ts.url) + '</a></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="pTsCopy">📋 Kopieren</button>' +
+      '<a class="btn ghost sm" href="' + esc(ts.url) + '" target="_blank" rel="noopener noreferrer">↗ Öffnen</a></div>' + help + '</div>';
+    foot = '<button class="btn ghost" id="pTsRemove">Adresse entfernen</button>' + foot;
+  } else if (ts && ts.status === 'starting') {
+    body = '<div style="display:grid;gap:12px"><p role="status"><b>Adresse „' + esc(ts.hostname) + '“ wird eingerichtet …</b></p>' +
+      '<p class="muted" style="font-size:.84rem">Das dauert meist 10–30 Sekunden. Dieses Fenster aktualisiert sich von selbst.</p>' + help + '</div>';
+  } else if (ts) {
+    body = '<div style="display:grid;gap:12px"><p><b>Einrichtung fehlgeschlagen</b></p>' +
+      '<p style="color:var(--err);font-size:.86rem;line-height:1.6">' + esc(ts.error || 'Unbekannter Fehler') + '</p>' + help + '</div>';
+    foot = '<button class="btn ghost" id="pTsRemove">Adresse entfernen</button><button class="btn" id="pTsRetry">Erneut versuchen</button>' + foot;
+  } else {
+    body = '<div style="display:grid;gap:12px">' +
+      '<p class="muted" style="font-size:.84rem;line-height:1.6">' + esc(tailscaleConnectionText(d)) +
+      (!d.configured ? ' <a href="#/system" data-close>Unter System → Tailscale den Auth-Key hinterlegen</a>, danach hier auf Erstellen drücken.' : '') + '</p>' +
+      '<label class="fld">Name der Adresse<input id="pTsHostname" value="webhafen" maxlength="63">' +
+      '<span class="muted" style="font-size:.82rem;font-weight:400">Daraus wird <b>https://<span id="pTsPreview">webhafen</span>.&lt;dein-tailnet&gt;.ts.net</b></span></label>' +
+      help + '<p id="pTsError" role="status" style="font-size:.84rem;color:var(--err)"></p></div>';
+    foot = foot + '<button class="btn" id="pTsCreate"' + (!d.available || !d.configured ? ' disabled' : '') + '>Adresse erstellen</button>';
+  }
+  modal('<h3>⚓ WebHafen über Tailscale</h3>', body, foot);
+  $('#modal').querySelectorAll('a[data-close]').forEach(a => a.addEventListener('click', closeModal));
+  const create = async hostname => {
+    await api('/api/panel/tailscale', { method: 'POST', json: { hostname } });
+    toast('Tailscale-Adresse wird eingerichtet …'); openPanelTsModal();
+  };
+  if ($('#pTsHostname')) $('#pTsHostname').addEventListener('input', e => { $('#pTsPreview').textContent = tailscaleHostname(e.target.value) || '…'; });
+  if ($('#pTsCreate')) $('#pTsCreate').addEventListener('click', async () => {
+    const btn = $('#pTsCreate'), host = tailscaleHostname($('#pTsHostname').value);
+    if (!host) { $('#pTsError').textContent = 'Bitte einen Namen eingeben.'; return; }
+    btn.disabled = true; btn.textContent = 'Wird gestartet …';
+    try { await create(host); } catch (e) { $('#pTsError').textContent = e.message; btn.disabled = false; btn.textContent = 'Adresse erstellen'; }
+  });
+  if ($('#pTsRetry')) $('#pTsRetry').addEventListener('click', async () => {
+    try { await create(ts.hostname); } catch (e) { toast(e.message, 'err'); }
+  });
+  if ($('#pTsRemove')) $('#pTsRemove').addEventListener('click', async () => {
+    if (!confirm('Tailscale-Adresse von WebHafen wirklich entfernen?')) return;
+    try { const r = await api('/api/panel/tailscale', { method: 'DELETE' }); closeModal(); updatePanelFab(r.panel); toast('Adresse entfernt', 'ok'); }
+    catch (e) { toast(e.message, 'err'); }
+  });
+  if ($('#pTsCopy')) $('#pTsCopy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(ts.url); toast('Adresse kopiert ✓', 'ok'); }
+    catch (_) { prompt('Adresse kopieren:', ts.url); }
+  });
+  if (ts && ts.status === 'starting') {
+    const started = Date.now();
+    panelTsTimer = setInterval(async () => {
+      if (!$('#modal') || Date.now() - started > 180000) return stopPanelTsTimer();
+      try {
+        const r = await api('/api/panel/tailscale');
+        if (!r.panel.tailscale || r.panel.tailscale.status !== 'starting') {
+          stopPanelTsTimer();
+          if (r.panel.tailscale && r.panel.tailscale.status === 'ready') toast('WebHafen ist jetzt über Tailscale erreichbar ✓', 'ok');
+          openPanelTsModal();
+        }
+      } catch (_) { stopPanelTsTimer(); }
+    }, 2500);
+  }
+}
+
+/* ------------------- Server-Festplatten für Websites ------------------- */
+function mountRows(mounts, site) {
+  if (!mounts.length) return '<p class="muted" style="font-size:.86rem">Noch keine Ordner freigegeben.</p>';
+  return mounts.map((m, i) =>
+    '<div class="mount-row" data-i="' + i + '">' +
+    '<label class="fld">Adresse<div style="display:flex;align-items:center;gap:4px"><span class="muted">/</span>' +
+    '<input data-k="path" value="' + esc(m.path) + '" placeholder="filme" maxlength="40" style="flex:1"><span class="muted">/</span></div></label>' +
+    '<label class="fld">Ordner auf dem Server<div style="display:flex;gap:6px"><input value="' + esc(m.source || '') + '" readonly placeholder="(noch kein Ordner gewählt)" style="flex:1">' +
+    '<button class="btn ghost sm" type="button" data-act="pick">📂 Wählen</button></div></label>' +
+    '<label class="fld" style="grid-template-columns:1fr auto;display:grid;align-items:center">Ordnerliste abrufbar' +
+    '<span class="switch"><input type="checkbox" data-k="browse"' + (m.browse ? ' checked' : '') + '><span></span></span></label>' +
+    '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+    (m.path ? '<a class="muted" style="font-size:.82rem" href="' + esc(siteURL(site)) + '/' + esc(m.path) + '/" target="_blank" rel="noopener">' + esc(siteURL(site)) + '/' + esc(m.path) + '/</a>' : '') +
+    '<button class="btn ghost sm" type="button" data-act="del" style="margin-left:auto">✕ Entfernen</button></div></div>').join('');
+}
+function openDiskPicker(startDir, onPick) {
+  const load = async dir => {
+    let d;
+    try { d = await api('/api/disks?dir=' + encodeURIComponent(dir || '')); }
+    catch (e) { toast(e.message, 'err'); return; }
+    if (!d.available) {
+      modal('<h3>📂 Server-Ordner wählen</h3>', '<p style="line-height:1.6">In WebHafen sind noch keine Server-Festplatten eingehängt. ' +
+        'Füge in der Container-Konfiguration ein Volume hinzu, z. B. <code>/media</code> → <code>' + esc(d.root) + '/media</code> (nur lesen). ' +
+        'Danach erscheinen die Festplatten hier.</p>', '<button class="btn" data-close>OK</button>');
+      return;
+    }
+    const parts = d.dir ? d.dir.split('/') : [];
+    const crumbs = ['<a href="#" data-dir="">Festplatten</a>'].concat(parts.map((p, i) =>
+      '<a href="#" data-dir="' + esc(parts.slice(0, i + 1).join('/')) + '">' + esc(p) + '</a>')).join(' / ');
+    const list = d.entries.length ? d.entries.map(e =>
+      '<a href="#" class="disk-dir" data-dir="' + esc((d.dir ? d.dir + '/' : '') + e.name) + '">📁 ' + esc(e.name) + '</a>').join('')
+      : '<p class="muted" style="font-size:.86rem">Keine Unterordner.</p>';
+    modal('<h3>📂 Server-Ordner wählen</h3>',
+      '<div style="display:grid;gap:12px"><div class="crumbs" style="font-size:.88rem">' + crumbs + '</div>' +
+      '<div class="disk-list">' + list + '</div>' +
+      '<p class="muted" style="font-size:.82rem">' + d.files + ' Datei(en) direkt in diesem Ordner. Websites können freigegebene Ordner nur lesen, nie ändern.</p></div>',
+      '<button class="btn ghost" data-close>Abbrechen</button><button class="btn" id="pickHere"' + (d.dir ? '' : ' disabled') + '>Diesen Ordner freigeben</button>', true);
+    $('#modal').querySelectorAll('[data-dir]').forEach(a => a.addEventListener('click', ev => { ev.preventDefault(); load(a.dataset.dir); }));
+    $('#pickHere').addEventListener('click', () => { closeModal(); onPick(d.dir); });
+  };
+  load(startDir);
 }
 
 /* Animierte Zahlen */
@@ -398,8 +535,9 @@ async function renderOverview() {
     '<div class="kpi live"><span class="ic"><span class="pulse"></span></span><div class="n" data-count="' + totLive + '">0</div><div class="l">Gerade online</div></div>' +
     '<div class="kpi"><span class="ic">💾</span><div class="n">' + (s.disk ? fmtBytes(s.disk.free) : '–') + '</div><div class="l">Speicher frei</div></div>' +
     '</div>' +
-    '<div class="sites">' + cards + '</div>');
+    '<div class="sites">' + cards + '</div>' + panelTsFab(OVERVIEW.panel));
   bindShell(); animateCounters(); attachTilt();
+  $('#panelTsBtn').addEventListener('click', openPanelTsModal);
   let checkingGitHubBadges = false;
   liveTimer = setInterval(async () => {
     if (checkingGitHubBadges || !window.WebHafenGitHub || !['', '#/'].includes(location.hash)) return;
@@ -440,6 +578,10 @@ async function renderSystem() {
     '<div>⏱ Manager-Laufzeit: <b>' + uptime + '</b></div>' +
     '<div>💾 Speicher: <b>' + (s.disk ? fmtBytes(s.disk.free) + ' frei von ' + fmtBytes(s.disk.total) : '–') + '</b></div>' +
     '<div>🟢 Node: <b>' + esc(s.node) + '</b></div>' +
+    '<div>🗄 Daten-Ordner: ' + (s.dataPersistent === false ? '<b style="color:var(--err)">nicht dauerhaft eingehängt — bei einem Update gehen Daten verloren!</b>'
+      : s.dataPersistent ? '<b style="color:var(--ok)">dauerhaft gespeichert ✓</b>' : '<b>unbekannt</b>') + '</div>' +
+    '<div>💽 Server-Festplatten: ' + (s.disks && s.disks.available ? '<b style="color:var(--ok)">eingehängt unter ' + esc(s.disks.root) + ' ✓</b>'
+      : '<b>nicht eingehängt</b> <span class="muted">(Volume nach ' + esc(s.disks ? s.disks.root : '/hostdisks') + ' fehlt)</span>') + '</div>' +
     '</div></div></div>' +
     '<div class="panel rise d2 mt"><h3>🔗 Tailscale</h3>' +
     '<p class="muted mt" style="font-size:.88rem;line-height:1.6">' +
@@ -749,10 +891,39 @@ async function renderSiteSettings(site) {
     '<a class="btn ghost sm" href="/api/sites/' + site.slug + '/export">💾 Backup als ZIP</a>' +
     '<button class="btn danger sm" id="delBtn">🗑 Website löschen</button></div>' +
     '</div></div>' +
+    '<div class="panel rise d2 mt"><h3>💽 Zugriff auf Server-Festplatten</h3>' +
+    '<p class="muted mt" style="font-size:.86rem;line-height:1.6">Gib dieser Website einzelne Ordner deiner Server-Festplatten frei, z. B. deine Filme. ' +
+    'Ein Ordner erscheint dann unter <b>' + esc(siteURL(site)) + '/&lt;adresse&gt;/</b>. Nur lesen, Videos können vor- und zurückgespult werden. ' +
+    'Mit „Ordnerliste abrufbar“ bekommt deine Seite per <code>fetch(\'/filme/\', {headers: {Accept: \'application/json\'}})</code> die Liste aller Dateien — ideal für eine eigene Film-Seite.' +
+    (site.type === 'proxy' ? ' <b>Bei Weiterleitungen nicht verfügbar.</b>' : '') + '</p>' +
+    '<div id="mountList" class="mt" style="display:grid;gap:12px"></div>' +
+    '<button class="btn ghost sm mt" id="mountAdd" type="button">＋ Ordner freigeben</button></div>' +
     (window.WebHafenGitHub ? window.WebHafenGitHub.renderPanel(site) : '') +
     '<div class="mt rise d3" style="display:flex;justify-content:flex-end">' +
     '<button class="btn" id="saveBtn">💾 Einstellungen speichern</button></div>');
   bindShell(); bindSiteTabs(site);
+
+  const mounts = (site.mounts || []).map(m => ({ ...m }));
+  const drawMounts = () => {
+    $('#mountList').innerHTML = mountRows(mounts, site);
+    $('#mountList').querySelectorAll('.mount-row').forEach(row => {
+      const m = mounts[+row.dataset.i];
+      row.querySelector('[data-k="path"]').addEventListener('input', e => { m.path = e.target.value.trim().toLowerCase(); });
+      row.querySelector('[data-k="browse"]').addEventListener('change', e => { m.browse = e.target.checked; });
+      row.querySelector('[data-act="del"]').addEventListener('click', () => { mounts.splice(+row.dataset.i, 1); drawMounts(); });
+      row.querySelector('[data-act="pick"]').addEventListener('click', () => openDiskPicker(m.source || '', dir => {
+        m.source = dir;
+        if (!m.path) m.path = tailscaleHostname(dir.split('/').pop()).slice(0, 40);
+        drawMounts();
+      }));
+    });
+  };
+  drawMounts();
+  $('#mountAdd').addEventListener('click', () => openDiskPicker('', dir => {
+    mounts.push({ path: tailscaleHostname(dir.split('/').pop()).slice(0, 40), source: dir, browse: true });
+    drawMounts();
+    toast('Ordner hinzugefügt — zum Übernehmen „Einstellungen speichern“ drücken.');
+  }));
 
   if (window.WebHafenGitHub) window.WebHafenGitHub.bindPanel(site, {
     api, toast, onChange: updated => { OVERVIEW = null; return renderSiteSettings(updated); },
@@ -782,6 +953,7 @@ async function renderSiteSettings(site) {
         note: $('#sNote').value, apiTarget: $('#sApi').value,
         ...(site.tailscale ? {} : { publicUrl: $('#sUrl').value }),
         protected: $('#sProt').value.split('\n').map(x => x.trim()).filter(Boolean),
+        mounts: mounts.filter(m => m.source),
       } });
       toast('Gespeichert ✓', 'ok');
       OVERVIEW = null;

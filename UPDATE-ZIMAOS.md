@@ -1,5 +1,35 @@
 # WebHafen auf ZimaOS aktualisieren
 
+## Kurzfassung: Update ohne Datenverlust
+
+Alle Websites, Statistiken, Einstellungen, Tailscale-Adressen und GitHub-Verknüpfungen liegen im Container unter `/data`. Solange dieser Ordner als Volume auf die Zima eingehängt ist (Standard: `/DATA/AppData/webhafen/data`), überlebt er jedes Update. **Vor dem ersten Update einmal prüfen:**
+
+1. ZimaOS → App **webhafen** → **Bearbeiten** → ganz nach unten zu **Volumes / Speicher** scrollen.
+2. Dort muss eine Zeile mit **Container-Pfad `/data`** stehen (Host-Pfad z. B. `/DATA/AppData/webhafen/data`). Ab dieser Version zeigt auch **WebHafen → System → Status → Daten-Ordner** „dauerhaft gespeichert ✓“.
+3. Fehlt die Zeile: **nicht aktualisieren**, sondern zuerst melden. Dann liegen die Daten nur im Container und müssen vorher gesichert werden.
+4. Zusätzlich empfohlen: bei jeder Website **⚙ → 💾 Backup als ZIP** herunterladen.
+
+Das eigentliche Update (das Image wird nach jedem Merge auf `main` automatisch gebaut, Status unter [GitHub Actions](https://github.com/BastiLd/MFU-TEST/actions/workflows/webhafen-image.yml)):
+
+- **Portainer** (empfohlen): Containers → `webhafen` → **Recreate** → **Re-pull image** einschalten → Recreate. Volumes, Ports und Umgebungsvariablen (`ADMIN_PASSWORD`, `APP_SECRET`) bleiben erhalten.
+- **Oder ZimaOS**: App **webhafen** → Bearbeiten → nichts ändern → **Speichern**. Falls ZimaOS dabei das alte Image weiterverwendet, vorher per SSH `docker pull ghcr.io/bastild/webhafen:latest` ausführen.
+
+`APP_SECRET` niemals ändern: damit sind der Tailscale-Key und die GitHub-Tokens verschlüsselt.
+
+## WebHafen selbst über Tailscale öffnen
+
+In der **Übersicht** rechts unten auf **🔗 Über Tailscale erreichbar machen** klicken, Namen eingeben (Standard `webhafen`) und **Adresse erstellen**. Danach zeigt derselbe Knopf die Adresse `https://webhafen.<dein-tailnet>.ts.net` zum Öffnen oder Kopieren. Die Adresse ist immer privat (Tailscale Serve, kein Funnel) und funktioniert auf allen Geräten in deinem Tailnet. Voraussetzung wie bei den Websites: Auth-Key unter **System → Tailscale**, MagicDNS und HTTPS im Tailscale-Adminbereich aktiv.
+
+## Server-Festplatten für Websites freigeben (z. B. eigene Film-Seite)
+
+1. **Einmalig im Container einhängen:** ZimaOS → webhafen → Bearbeiten → **Volumes** → **+** → Host `/media` → Container `/hostdisks/media`, Zugriff **nur lesen**. Für weitere Ordner dasselbe Muster, z. B. Host `/DATA/Media` → Container `/hostdisks/Media`. Speichern.
+2. In WebHafen bei der gewünschten Website **⚙ → 💽 Zugriff auf Server-Festplatten → ＋ Ordner freigeben**, Ordner auswählen, Adresse (z. B. `filme`) festlegen, **Einstellungen speichern**.
+3. Die Dateien sind dann unter `http://ZIMA-IP:<port>/filme/...` (bzw. der Tailscale-Adresse der Website) abrufbar, mit Vor-/Zurückspulen bei Videos. Mit **Ordnerliste abrufbar** liefert `fetch('/filme/', { headers: { Accept: 'application/json' } })` die Dateiliste als JSON (Name, Größe, Datum, `is_dir`), damit die Website ihre Filme selbst auflisten kann. Versteckte Dateien (mit `.` am Anfang) werden nie ausgeliefert. Websites können freigegebene Ordner nur lesen.
+
+Nur Ordner freigeben, die wirklich auf die Website sollen: jeder, der die Website öffnen kann, kann auch diese Dateien laden. Bei einer öffentlichen (Funnel-)Adresse wäre das das ganze Internet.
+
+---
+
 WebHafen unterstützt eigene HTTPS-Adressen je Website über Tailscale und Website-Updates direkt aus GitHub mit Branch-, Ordner- und Dateiauswahl. Das vorhandene Design bleibt bestehen. Websites, Tailscale-Verbindungen, GitHub-Konfiguration und Update-Sicherungen bleiben im vorhandenen Daten-Mount `/data` gespeichert.
 
 Der GitHub-Workflow veröffentlicht das Image unter `ghcr.io/bastild/webhafen:latest` und zusätzlich mit dem jeweiligen Commit als Tag. Den erfolgreichen Lauf unter [GitHub Actions](https://github.com/BastiLd/MFU-TEST/actions/workflows/webhafen-image.yml) prüfen. Das lokale Docker-Archiv ist eine alternative Installationsmöglichkeit.
