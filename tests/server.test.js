@@ -35,11 +35,15 @@ async function request(route, { method = 'GET', body, session = true, csrf = tru
 
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webhafen-http-test-'));
+  fs.mkdirSync(path.join(dataDir, 'hostdisks', 'media', 'HDD 1', 'Filme'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'hostdisks', 'media', 'HDD 1', 'Filme', 'film.mp4'), 'x');
+  fs.mkdirSync(path.join(dataDir, 'outside-secret'), { recursive: true });
+  fs.symlinkSync(path.join(dataDir, 'outside-secret'), path.join(dataDir, 'hostdisks', 'escape'));
   const port = await freePort();
   base = 'http://127.0.0.1:' + port;
   child = spawn(process.execPath, [path.resolve(__dirname, '../app/server.js')], {
     env: { ...process.env, MANAGER_PORT: String(port), DATA_DIR: dataDir,
-      SEED_DIR: path.join(dataDir, 'empty-seed'), ADMIN_PASSWORD: 'test-only-password',
+      SEED_DIR: path.join(dataDir, 'empty-seed'), HOST_DISKS_DIR: path.join(dataDir, 'hostdisks'), ADMIN_PASSWORD: 'test-only-password',
       APP_SECRET: 'test-only-secret-not-used-for-real-data', TAILSCALE_AUTHKEY: '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -244,4 +248,61 @@ test('deleting a GitHub-linked site removes its token while retaining website fi
   const retired = fs.readdirSync(archive).find(name => name.startsWith('github-site-'));
   assert.ok(retired);
   assert.equal(fs.existsSync(path.join(archive, retired, 'token.json')), false);
+});
+
+test('WebHafen panel Tailscale address needs login, CSRF and a saved key, and stays private', async () => {
+  let result = await request('/api/panel/tailscale', { session: false });
+  assert.equal(result.response.status, 401);
+  result = await request('/api/panel/tailscale', { method: 'POST', csrf: false, body: { hostname: 'webhafen' } });
+  assert.equal(result.response.status, 403);
+  result = await request('/api/panel/tailscale');
+  assert.equal(result.response.status, 200);
+  assert.equal(result.data.panel.tailscale, null);
+  result = await request('/api/panel/tailscale', { method: 'POST', body: { hostname: 'webhafen' } });
+  assert.equal(result.response.status, 400);
+  result = await request('/api/panel/tailscale', { method: 'POST', body: { hostname: 'Bad Name!' } });
+  assert.equal(result.response.status, 400);
+  const persisted = JSON.parse(fs.readFileSync(path.join(dataDir, 'sites.json'), 'utf8'));
+  assert.equal(persisted.panel, undefined);
+  const overview = await request('/api/overview');
+  assert.equal(overview.data.panel.tailscale, null);
+  assert.equal(overview.data.sites.some(site => site.slug === '_panel'), false);
+  assert.equal(overview.data.system.disks.available, true);
+});
+
+test('disk browser lists only folders inside the mounted disks', async () => {
+  let result = await request('/api/disks', { session: false });
+  assert.equal(result.response.status, 401);
+  result = await request('/api/disks?dir=media');
+  assert.equal(result.response.status, 200);
+  assert.deepEqual(result.data.entries.map(e => e.name), ['HDD 1']);
+  result = await request('/api/disks?dir=' + encodeURIComponent('media/HDD 1/Filme'));
+  assert.equal(result.data.files, 1);
+  for (const bad of ['../', 'media/../../', 'escape', '/etc'])
+    assert.equal((await request('/api/disks?dir=' + encodeURIComponent(bad))).response.status, 400, bad);
+});
+
+test('sites can serve a disk folder read-only under their own path', async () => {
+  await request('/api/sites', { method: 'POST', body: { name: 'Kino', slug: 'kino' } });
+  for (const mounts of [
+    [{ path: 'api', source: 'media' }],
+    [{ path: 'Filme Neu', source: 'media' }],
+    [{ path: 'filme', source: 'escape' }],
+    [{ path: 'filme', source: '../outside-secret' }],
+    [{ path: 'filme', source: 'media/"x' }],
+    [{ path: 'a', source: 'media' }, { path: 'a', source: 'media' }],
+  ]) {
+    const r = await request('/api/sites/kino', { method: 'PATCH', body: { mounts } });
+    assert.equal(r.response.status, 400, JSON.stringify(mounts));
+  }
+  let site = (await request('/api/sites/kino')).data.site;
+  assert.equal(site.mounts, undefined);
+  const r = await request('/api/sites/kino', { method: 'PATCH', body: {
+    mounts: [{ path: '/filme/', source: 'media/HDD 1/Filme/', browse: true }] } });
+  assert.equal(r.response.status, 200);
+  assert.deepEqual(r.data.site.mounts, [{ path: 'filme', source: 'media/HDD 1/Filme', browse: true }]);
+  const caddy = (await request('/api/caddyfile')).data.content;
+  const real = fs.realpathSync(path.join(dataDir, 'hostdisks', 'media', 'HDD 1', 'Filme'));
+  assert.ok(caddy.includes('handle_path /filme/* {\n    root * "' + real + '"'));
+  assert.ok(caddy.includes('file_server {\n      hide .*\n      browse\n    }'));
 });

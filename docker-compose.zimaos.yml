@@ -18,5 +18,9 @@ services:
       TZ: ${TZ:-Europe/Vienna}
     volumes:
       - /DATA/AppData/webhafen/data:/data
+      # Server-Festplatten für Websites (nur lesen). Unter ZimaOS hängen
+      # externe/zusätzliche Platten in /media. Weitere Ordner nach demselben
+      # Muster ergänzen, z. B. - /DATA/Media:/hostdisks/Media:ro
+      - /media:/hostdisks/media:ro,rslave
       # Optionaler einmaliger Import:
       # - /DATA/AppData/webhafen/seed/montrigor-site:/seed/montrigor-site:ro

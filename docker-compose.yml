@@ -33,5 +33,7 @@ services:
       # Montrigor-Website wird beim ersten Start automatisch importiert
       # (Ordner muss neben dem webhafen-Ordner liegen; Zeile entfernen, wenn nicht gewünscht)
       - ../montrigor-site:/seed/montrigor-site:ro
+      # Server-Festplatten für Websites (nur lesen), z. B. für eine Film-Seite:
+      # - D:/Filme:/hostdisks/Filme:ro
       # --- ZimaOS-Variante (statt ./data): ---
       # - /DATA/AppData/webhafen/data:/data

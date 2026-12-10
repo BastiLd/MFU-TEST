@@ -28,6 +28,7 @@ const CFG = {
   dataDir:     process.env.DATA_DIR || '/data',
   seedDir:     process.env.SEED_DIR || '/seed',
   managerPort: parseInt(process.env.MANAGER_PORT || '3210', 10),
+  disksDir:    process.env.HOST_DISKS_DIR || '/hostdisks',
   uiDir:       path.join(__dirname, 'ui'),
 };
 const SITES_JSON = path.join(CFG.dataDir, 'sites.json');
@@ -81,6 +82,85 @@ function cleanPublicUrl(value) {
   return u.toString().replace(/\/$/, '');
 }
 
+/* ----------------------- Festplatten-Freigaben (Mounts) ------------------- */
+/* Ordner der Server-Festplatten werden im Container unter CFG.disksDir
+   eingehängt (read-only). Eine Website darf einzelne Unterordner davon unter
+   einem eigenen URL-Pfad ausliefern, z. B. /filme/ -> /hostdisks/media/HDD/Filme. */
+const MOUNT_PATH_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const RESERVED_MOUNT_PATHS = new Set(['api', 's']);
+/* Liegt /data auf einem eigenen Mount (Volume/Bind)? Sonst gehen die Daten
+   beim Neu-Erstellen des Containers verloren. null = unbekannt. */
+function dataIsMounted() {
+  try {
+    const info = fs.readFileSync('/proc/self/mountinfo', 'utf8');
+    const target = fs.realpathSync(CFG.dataDir);
+    return info.split('\n').some(line => (line.split(' ')[4] || '') === target);
+  } catch (_) { return null; }
+}
+function disksRoot() {
+  try {
+    const real = fs.realpathSync(CFG.disksDir);
+    return fs.statSync(real).isDirectory() ? real : null;
+  } catch (_) { return null; }
+}
+/* Relativer Pfad unterhalb von CFG.disksDir. Der Wert landet im Caddyfile,
+   deshalb sind Anführungszeichen, Klammern, Backslashes und Steuerzeichen
+   verboten. Rückgabe: { rel, abs } oder ein Fehlertext. */
+function resolveDiskPath(value) {
+  const root = disksRoot();
+  if (!root) return { error: 'Es sind keine Server-Festplatten in WebHafen eingehängt (Ordner ' + CFG.disksDir + ' fehlt). Siehe Anleitung.' };
+  const raw = String(value == null ? '' : value).replace(/\\/g, '/').trim();
+  if (raw.length > 400 || /["{}`\u0000-\u001f\u007f]/.test(raw)) return { error: 'Der Ordnername enthält unerlaubte Zeichen.' };
+  const parts = raw.split('/').filter(Boolean);
+  if (parts.some(x => x === '..' || x === '.')) return { error: 'Ungültiger Ordner.' };
+  const rel = parts.join('/');
+  const abs = path.join(root, rel);
+  let real;
+  try { real = fs.realpathSync(abs); } catch (_) { return { error: 'Ordner nicht gefunden: ' + rel }; }
+  if (real !== root && !real.startsWith(root + path.sep)) return { error: 'Der Ordner liegt außerhalb der freigegebenen Festplatten.' };
+  try { if (!fs.statSync(real).isDirectory()) return { error: 'Das ist kein Ordner: ' + rel }; }
+  catch (_) { return { error: 'Ordner nicht lesbar: ' + rel }; }
+  if (/["{}`\u0000-\u001f\u007f]/.test(real)) return { error: 'Der Ordnerpfad enthält unerlaubte Zeichen.' };
+  return { rel, abs: real };
+}
+/* Prüft die Liste einer Website. Rückgabe: Array oder { error }. */
+function cleanMounts(list) {
+  if (!Array.isArray(list)) return { error: 'Ungültige Festplatten-Freigaben.' };
+  if (list.length > 20) return { error: 'Höchstens 20 Festplatten-Freigaben pro Website.' };
+  const out = [], seen = new Set();
+  for (const m of list) {
+    const urlPath = String(m && m.path || '').trim().toLowerCase().replace(/^\/+|\/+$/g, '');
+    if (!MOUNT_PATH_RE.test(urlPath))
+      return { error: 'Der Pfad „' + urlPath + '“ ist ungültig. Erlaubt: Kleinbuchstaben, Ziffern, - und _ (z. B. filme).' };
+    if (RESERVED_MOUNT_PATHS.has(urlPath)) return { error: 'Der Pfad /' + urlPath + '/ ist reserviert.' };
+    if (seen.has(urlPath)) return { error: 'Der Pfad /' + urlPath + '/ ist doppelt vergeben.' };
+    seen.add(urlPath);
+    const r = resolveDiskPath(m.source);
+    if (r.error) return { error: r.error };
+    out.push({ path: urlPath, source: r.rel, browse: !!m.browse });
+  }
+  return out;
+}
+/* Caddy-Block für die Freigaben einer Website (nur zur Laufzeit gültige Ordner). */
+function mountBlocks(site) {
+  let out = '';
+  (site.mounts || []).forEach((m, i) => {
+    if (!MOUNT_PATH_RE.test(m.path || '')) return;
+    const r = resolveDiskPath(m.source);
+    if (r.error) {
+      out += '  handle /' + m.path + '/* {\n    respond "WebHafen: Freigegebener Ordner ist nicht verfügbar." 503\n  }\n';
+      return;
+    }
+    out += '  redir /' + m.path + ' /' + m.path + '/ 301\n';
+    out += '  handle_path /' + m.path + '/* {\n'
+         + '    root * "' + r.abs + '"\n'
+         + '    @mhidden' + i + ' path_regexp (^|/)\\.\n'
+         + '    respond @mhidden' + i + ' 403\n'
+         + '    file_server {\n      hide .*\n' + (m.browse ? '      browse\n' : '') + '    }\n  }\n';
+  });
+  return out;
+}
+
 function sh(cmd, args, opts, cb) {
   execFile(cmd, args, Object.assign({ timeout: 120000 }, opts), (err, stdout, stderr) =>
     cb && cb(err ? (String(stderr || '').trim() || String(err.message)) : null, String(stdout || '')));
@@ -95,6 +175,8 @@ let store = { sites: [] };
 function loadStore() {
   try { store = JSON.parse(fs.readFileSync(SITES_JSON, 'utf8')); } catch (_) { store = { sites: [] }; }
   if (!Array.isArray(store.sites)) store.sites = [];
+  if (store.panel && (typeof store.panel !== 'object' || store.panel.slug !== '_panel')) delete store.panel;
+  if (store.panel) store.panel.port = CFG.uiPort;
 }
 function saveStore() { atomicWrite(SITES_JSON, JSON.stringify(store, null, 2)); }
 function findSite(slug) { return store.sites.find(s => s.slug === slug); }
@@ -110,8 +192,21 @@ function nextFreePort() {
 }
 const tailscale = new TailscaleManager({
   dataDir: CFG.dataDir, secret: CFG.secret,
-  getSites: () => store.sites, saveSites: saveStore,
+  getSites: () => store.panel ? store.sites.concat([store.panel]) : store.sites, saveSites: saveStore,
 });
+/* WebHafen selbst (Verwaltung auf PORT_UI) als eigenes Tailscale-Gerät.
+   Der Slug enthält einen Unterstrich und kann daher nie mit einer Website
+   kollidieren. Immer privat (Serve), nie öffentlich (Funnel). */
+const PANEL_SLUG = '_panel';
+function panelSite() {
+  if (!store.panel) store.panel = { slug: PANEL_SLUG, name: 'WebHafen', enabled: true, port: CFG.uiPort };
+  store.panel.port = CFG.uiPort; store.panel.enabled = true;
+  return store.panel;
+}
+function panelView() {
+  const ts = store.panel && store.panel.tailscale;
+  return { port: CFG.uiPort, tailscale: ts ? { hostname: ts.hostname, status: ts.status, url: ts.url || '', error: ts.error || '' } : null };
+}
 const siteMutations = new Set();
 const github = new GithubManager({
   dataDir: CFG.dataDir, secret: CFG.secret,
@@ -188,6 +283,7 @@ function buildCaddyfile() {
       continue;
     }
     /* Statisch/PHP mit Backend: /api/* geht an die Anwendung, der Rest bleibt Datei. */
+    out += mountBlocks(s);
     const apiTarget = cleanProxyTarget(s.apiTarget);
     if (apiTarget) out += '  handle /api/* {\n    reverse_proxy ' + apiTarget + '\n  }\n';
     out += '  root * ' + sitePublic(s.slug) + '\n';
@@ -478,6 +574,44 @@ async function handleAPI(req, res, url) {
     return sendJSON(res, 200, { ok: true, ...await tailscale.configStatus() });
   }
 
+  /* ---- WebHafen selbst über Tailscale ---- */
+  if (p === '/api/panel/tailscale') {
+    if (req.method === 'POST') {
+      const b = await readJSONBody(req);
+      const panel = panelSite();
+      try { await tailscale.provision(panel, { hostname: b.hostname, mode: 'private' }); }
+      catch (e) { if (!panel.tailscale) delete store.panel; throw e; }
+      return sendJSON(res, 202, { ok: true, panel: panelView() });
+    }
+    if (req.method === 'DELETE') {
+      if (store.panel) { await tailscale.remove(store.panel); delete store.panel; saveStore(); }
+    } else if (req.method !== 'GET') return sendJSON(res, 405, { ok: false, error: 'Methode nicht erlaubt.' });
+    else if (store.panel) await tailscale.getStatus(store.panel);
+    return sendJSON(res, 200, { ok: true, panel: panelView(), ...await tailscale.configStatus() });
+  }
+
+  /* ---- Server-Festplatten durchsuchen (nur Ordner, nur lesen) ---- */
+  if (p === '/api/disks' && req.method === 'GET') {
+    const root = disksRoot();
+    if (!root) return sendJSON(res, 200, { ok: true, available: false, root: CFG.disksDir, dir: '', entries: [] });
+    const r = resolveDiskPath(url.searchParams.get('dir') || '');
+    if (r.error) return sendJSON(res, 400, { ok: false, error: r.error });
+    let entries = [];
+    try {
+      entries = fs.readdirSync(r.abs, { withFileTypes: true })
+        .filter(e => !e.name.startsWith('.'))
+        .map(e => {
+          let dir = e.isDirectory();
+          if (e.isSymbolicLink()) { try { dir = fs.statSync(path.join(r.abs, e.name)).isDirectory(); } catch (_) { dir = false; } }
+          return { name: e.name, dir };
+        })
+        .sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+    } catch (e) { return sendJSON(res, 400, { ok: false, error: 'Ordner nicht lesbar: ' + e.message }); }
+    const files = entries.filter(e => !e.dir).length;
+    return sendJSON(res, 200, { ok: true, available: true, root: CFG.disksDir, dir: r.rel,
+      entries: entries.filter(e => e.dir).slice(0, 500), files });
+  }
+
   /* ---- Übersicht / System ---- */
   if (p === '/api/overview') {
     let disk = null;
@@ -500,7 +634,10 @@ async function handleAPI(req, res, url) {
       system: {
         uptime: process.uptime(), node: process.version, disk,
         ports: { ui: CFG.uiPort, start: CFG.portStart, end: CFG.portEnd, used, free },
+        disks: { root: CFG.disksDir, available: !!disksRoot() },
+        dataPersistent: dataIsMounted(),
       },
+      panel: panelView(),
     });
   }
   if (p === '/api/caddyfile') return sendJSON(res, 200, { ok: true, content: buildCaddyfile() });
@@ -623,6 +760,11 @@ async function handleAPI(req, res, url) {
     }
     if (updated.type === 'proxy' && !updated.apiTarget)
       return sendJSON(res, 400, { ok: false, error: 'Für eine Weiterleitung wird ein Ziel gebraucht, z. B. 192.168.68.10:8090.' });
+    if (b.mounts !== undefined) {
+      const mounts = cleanMounts(b.mounts);
+      if (mounts.error) return sendJSON(res, 400, { ok: false, error: mounts.error });
+      updated.mounts = mounts;
+    }
     if (b.protected !== undefined && Array.isArray(b.protected))
       updated.protected = b.protected.map(x => String(x).trim()).filter(Boolean).slice(0, 30);
     if (b.port !== undefined) {
